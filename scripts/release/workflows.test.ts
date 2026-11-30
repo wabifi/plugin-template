@@ -362,6 +362,78 @@ describe(CHECK, () => {
   });
 });
 
+// The template's own CI. Every job is guarded so a repo made from the template carries the file but
+// runs none of it; only wabifi/plugin-template runs the tests and the build.
+const TEMPLATE = "template.yml";
+
+describe(TEMPLATE, () => {
+  const template = load(TEMPLATE);
+
+  it("runs on every pull request and every push to main, in this repo only", () => {
+    expect(template.on).toEqual({ pull_request: null, push: { branches: ["main"] } });
+    expect(template.permissions).toEqual({});
+    for (const [name, job] of jobs(template)) {
+      expect(job.if, name).toBe("github.repository == 'wabifi/plugin-template'");
+      expect(job.permissions, name).toEqual({ contents: "read" });
+    }
+  });
+
+  it("installs from the lockfile, runs the tests with two workers, and builds", () => {
+    const runs = jobs(template).flatMap(([, job]) => (job.steps ?? []).flatMap((step) => (step.run ? [step.run] : [])));
+    expect(runs).toEqual(["pnpm install --frozen-lockfile", "pnpm test --maxWorkers=2", "pnpm build"]);
+  });
+
+  it("keeps the checkout's token out of the run", () => {
+    for (const [, job] of jobs(template)) {
+      const checkout = (job.steps ?? []).find((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkout?.with).toMatchObject({ "persist-credentials": false });
+    }
+  });
+});
+
+// Plugin repos call release.yml at main from a copy of the template that may predate this file, so a
+// step that needs something older callers don't pass or don't have breaks every such repo's release.
+// CLO-794 #6 first added an unguarded `node scripts/release/check-manifest.mjs`, a file those repos
+// lack, and only review caught it. This exercises release.yml the way the oldest caller shape does:
+// inputs and secrets it requires must be passed there (or default), and every repo file a step runs
+// must be present in that template's file set or guarded by an existence check first.
+describe("release.yml called from an older template copy", () => {
+  const oldest = parse(readFileSync(join(repo, "scripts", "release", "fixtures", "oldest-caller.yml"), "utf8"));
+  const oldestFiles: string[] = JSON.parse(readFileSync(join(repo, "scripts", "release", "fixtures", "oldest-template-files.json"), "utf8"));
+  const [callerJob] = jobs(oldest).map(([, job]) => job);
+
+  it("requires no input the oldest caller does not pass, and no secret at all", () => {
+    const call = release.on.workflow_call;
+    const passedWith = callerJob.with ?? {};
+    for (const [name, input] of Object.entries<any>(call.inputs ?? {})) {
+      if (input.required && input.default === undefined) expect(passedWith, `input ${name}`).toHaveProperty(name);
+    }
+    for (const [name, secret] of Object.entries<any>(call.secrets ?? {})) {
+      if (secret.required) expect(callerJob, `secret ${name}`).toHaveProperty(`secrets.${name}`);
+    }
+    expect(call.secrets ?? {}).toEqual({});
+  });
+
+  // A file a step runs must be in the oldest template's tree, or the step must test for it first
+  // (an `[ -f <file> ]` / `[ -e <file> ]` check), as the guarded check-manifest step does.
+  it("runs only repo files the oldest caller's template has, or checks for them first", () => {
+    const missing: string[] = [];
+    for (const [, job] of jobs(release)) {
+      for (const step of job.steps ?? []) {
+        if (!step.run) continue;
+        for (const match of step.run.matchAll(/(?:^|[\s"'])\.?\/?(scripts\/[\w./-]+)/gm)) {
+          const path = match[1];
+          if (oldestFiles.includes(path)) continue;
+          const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const guarded = new RegExp(`\\[\\s+-[fe]\\s+["']?${escaped}`).test(step.run);
+          if (!guarded) missing.push(path);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+});
+
 describe.each(all)("%s", (_file, workflow) => {
   it("gives no write access to a job that checks out or runs the repo's code", () => {
     for (const [name, job] of jobs(workflow)) {
