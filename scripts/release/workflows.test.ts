@@ -362,6 +362,35 @@ describe(CHECK, () => {
   });
 });
 
+// The template's own CI. Every job is guarded so a repo made from the template carries the file but
+// runs none of it; only wabifi/plugin-template runs the tests and the build.
+const TEMPLATE = "template.yml";
+
+describe(TEMPLATE, () => {
+  const template = load(TEMPLATE);
+
+  it("runs on every pull request and every push to main, in this repo only", () => {
+    expect(template.on).toEqual({ pull_request: null, push: { branches: ["main"] } });
+    expect(template.permissions).toEqual({});
+    for (const [name, job] of jobs(template)) {
+      expect(job.if, name).toBe("github.repository == 'wabifi/plugin-template'");
+      expect(job.permissions, name).toEqual({ contents: "read" });
+    }
+  });
+
+  it("installs from the lockfile, runs the tests with two workers, and builds", () => {
+    const runs = jobs(template).flatMap(([, job]) => (job.steps ?? []).flatMap((step) => (step.run ? [step.run] : [])));
+    expect(runs).toEqual(["pnpm install --frozen-lockfile", "pnpm test --maxWorkers=2", "pnpm build"]);
+  });
+
+  it("keeps the checkout's token out of the run", () => {
+    for (const [, job] of jobs(template)) {
+      const checkout = (job.steps ?? []).find((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkout?.with).toMatchObject({ "persist-credentials": false });
+    }
+  });
+});
+
 // Plugin repos call release.yml at main from a copy of the template that may predate this file, so a
 // step that needs something older callers don't pass or don't have breaks every such repo's release.
 // CLO-794 #6 first added an unguarded `node scripts/release/check-manifest.mjs`, a file those repos
