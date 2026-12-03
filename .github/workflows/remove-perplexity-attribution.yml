@@ -1,0 +1,35 @@
+name: Remove Perplexity attribution
+
+on:
+  pull_request_target:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  remove:
+    if: contains(github.event.comment.body || github.event.pull_request.body, 'Created with [Perplexity](')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const footer = /^[ \t]*(?:<sub>)?Created with \[Perplexity\]\([^)\n]*\)(?:<\/sub>)?[ \t]*\r?\n?/gm;
+            const { owner, repo } = context.repo;
+            const { comment, pull_request } = context.payload;
+            const before = (comment || pull_request).body;
+            const body = before.replace(footer, '').trimEnd();
+            if (body === before.trimEnd()) return;
+            if (!comment) {
+              await github.rest.pulls.update({ owner, repo, pull_number: pull_request.number, body });
+            } else if (context.eventName === 'issue_comment') {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: comment.id, body });
+            } else {
+              await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: comment.id, body });
+            }
